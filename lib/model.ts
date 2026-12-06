@@ -1,4 +1,4 @@
-// Token radar model "radar-2: fitted comps x odds" (Node 22, standard library only).
+// Token radar model "radar-3: fitted comps x odds" (Node 22, standard library only).
 //
 // The board ranks every protocol the house rule can rank: the 40-protocol watchlist plus the
 // 158 other rankable pre-token protocols, 198 rows in all. A protocol is rankable when it
@@ -21,6 +21,9 @@
 // listed_at (train older, test newer). Both report the median factor miss
 // 10^median|log10 error| for this model and for the starter baseline (0.25 x TVL) on the
 // same held-out sets. The numbers are carried into data.js and shown on the dashboard.
+// The odds model gets its own held-out test (see validateOdds): a random 80/20 split of
+// all protocols, the rate table built from train only, Brier score and log-loss against
+// the train-rate baseline.
 
 export interface SnapshotProtocol {
   slug: string;
@@ -43,7 +46,7 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'radar-2';
+export const MODEL_VERSION = 'radar-3';
 export const EARLY_ROWS = 158;
 export const LIVE_ROWS = 24;
 /** One wallet's assumed share of the implied value, stated on the dashboard. */
@@ -245,6 +248,16 @@ function rng(seed: number): () => number {
   };
 }
 
+export interface OddsValidation {
+  brier: number;
+  baseline_brier: number;
+  log_loss: number;
+  baseline_log_loss: number;
+  n: number;
+  train: number;
+  seed: number;
+}
+
 export interface Validation {
   model_version: string;
   peers: number;
@@ -255,6 +268,53 @@ export interface Validation {
   base_blind: number;
   base_walk: number;
   fit: { a: number; b: number; g: number; m: number; cat_multipliers: Record<string, number> };
+  odds: OddsValidation;
+}
+
+/**
+ * Held-out odds test. A random 80/20 split of ALL protocols (seed 20261114, the same
+ * mulberry32 PRNG as the FDV validation): the rate table is built from the train set
+ * only, odds are predicted for the test set, and Brier score and log-loss are reported
+ * against the baseline of predicting the train set's overall token rate for everyone.
+ * The FDV curve is untouched by this test; it only validates P(token).
+ */
+export function validateOdds(snapshot: Snapshot): OddsValidation {
+  const all = snapshot.protocols;
+  const rand = rng(20261114);
+  const shuffled = [...all];
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    const t = shuffled[i]!;
+    shuffled[i] = shuffled[j]!;
+    shuffled[j] = t;
+  }
+  const cut = Math.floor(shuffled.length * 0.8);
+  const train = shuffled.slice(0, cut);
+  const test = shuffled.slice(cut);
+  const table = buildOddsTable(train, snapshot.as_of);
+  const base = table.globalRate;
+  let brier = 0;
+  let baseBrier = 0;
+  let logLoss = 0;
+  let baseLogLoss = 0;
+  for (const p of test) {
+    const y = recordsToken(p) ? 1 : 0;
+    const pr = oddsFromTable(p, table, snapshot.as_of);
+    brier += (pr - y) * (pr - y);
+    baseBrier += (base - y) * (base - y);
+    logLoss += -(y * Math.log(pr) + (1 - y) * Math.log(1 - pr));
+    baseLogLoss += -(y * Math.log(base) + (1 - y) * Math.log(1 - base));
+  }
+  const n = test.length;
+  return {
+    brier: round4(brier / n),
+    baseline_brier: round4(baseBrier / n),
+    log_loss: round4(logLoss / n),
+    baseline_log_loss: round4(baseLogLoss / n),
+    n,
+    train: train.length,
+    seed: 20261114,
+  };
 }
 
 /**
@@ -333,6 +393,7 @@ export function validate(snapshot: Snapshot): Validation {
     base_blind: round4(baseBlind),
     base_walk: round4(baseWalk),
     fit: { a: round4(finalFit.a), b: round4(finalFit.b), g: round4(finalFit.g), m: round4(finalFit.m), cat_multipliers: catMult },
+    odds: validateOdds(snapshot),
   };
 }
 
@@ -357,24 +418,62 @@ function ageBand(age: number | null): string {
 const sigmoid = (x: number): number => 1 / (1 + Math.exp(-x));
 const logit = (p: number): number => Math.log(clamp(p, 0.001, 0.999) / (1 - clamp(p, 0.001, 0.999)));
 
+/** A rate table: the global token rate plus the (tokenized, total) counts per cell and per category. */
+export interface OddsTable {
+  globalRate: number;
+  cells: Map<string, { k: number; n: number }>;
+  categories: Map<string, { k: number; n: number }>;
+}
+
+/**
+ * Build the odds rate table from a given set of protocols: the global token rate, the
+ * tokenized/total counts of every TVL-band x age-band cell, and of every category.
+ * Production builds it from all 758 protocols; validation builds it from train only.
+ */
+export function buildOddsTable(protocols: SnapshotProtocol[], asOf: string): OddsTable {
+  const globalRate = protocols.filter(recordsToken).length / protocols.length;
+  const cells = new Map<string, { k: number; n: number }>();
+  const categories = new Map<string, { k: number; n: number }>();
+  for (const q of protocols) {
+    const cellKey = `${tvlBand(q.tvl_usd)}|${ageBand(ageDays(asOf, q.listed_at))}`;
+    const cell = cells.get(cellKey) ?? { k: 0, n: 0 };
+    cell.n += 1;
+    if (recordsToken(q)) cell.k += 1;
+    cells.set(cellKey, cell);
+    const catKey = q.category ?? 'Other';
+    const cat = categories.get(catKey) ?? { k: 0, n: 0 };
+    cat.n += 1;
+    if (recordsToken(q)) cat.k += 1;
+    categories.set(catKey, cat);
+  }
+  return { globalRate, cells, categories };
+}
+
+/**
+ * P(token) for one protocol from a rate table: the cell rate smoothed toward the global
+ * rate ((k + 10*global)/(n + 10)), the category rate smoothed the same way with a prior
+ * of 20, combined in logit space with weight 0.5 on the category shift, clamped to
+ * 0.02..0.95 and rounded to 4 decimals.
+ */
+export function oddsFromTable(p: SnapshotProtocol, table: OddsTable, asOf: string): number {
+  const globalRate = table.globalRate;
+  const cellKey = `${tvlBand(p.tvl_usd)}|${ageBand(ageDays(asOf, p.listed_at))}`;
+  const cell = table.cells.get(cellKey);
+  const cellRate = ((cell?.k ?? 0) + 10 * globalRate) / ((cell?.n ?? 0) + 10);
+  const cat = table.categories.get(p.category ?? 'Other');
+  const catRate = cat !== undefined ? (cat.k + 20 * globalRate) / (cat.n + 20) : globalRate;
+  const odds = sigmoid(logit(cellRate) + 0.5 * (logit(catRate) - logit(globalRate)));
+  return clamp(round4(odds), 0.02, 0.95);
+}
+
 /**
  * P(token) from the snapshot's own record: the smoothed token rate of the protocol's
  * TVL band x age band, shifted half-way toward its category's token rate in logit space.
  * "Records a token" means a market cap, a CoinGecko id or a symbol is on record.
+ * Production uses the table built from all protocols, so odds and ranking are unchanged.
  */
 export function tokenOdds(p: SnapshotProtocol, snapshot: Snapshot, asOf: string): number {
-  const all = snapshot.protocols;
-  const globalRate = all.filter(recordsToken).length / all.length;
-  const age = ageDays(asOf, p.listed_at);
-  const tb = tvlBand(p.tvl_usd);
-  const ab = ageBand(age);
-  const cell = all.filter((q) => tvlBand(q.tvl_usd) === tb && ageBand(ageDays(asOf, q.listed_at)) === ab);
-  const cellK = cell.filter(recordsToken).length;
-  const cellRate = (cellK + 10 * globalRate) / (cell.length + 10);
-  const cat = all.filter((q) => (q.category ?? 'Other') === (p.category ?? 'Other'));
-  const catRate = cat.length > 0 ? (cat.filter(recordsToken).length + 20 * globalRate) / (cat.length + 20) : globalRate;
-  const odds = sigmoid(logit(cellRate) + 0.5 * (logit(catRate) - logit(globalRate)));
-  return clamp(round4(odds), 0.02, 0.95);
+  return oddsFromTable(p, buildOddsTable(snapshot.protocols, asOf), asOf);
 }
 
 // ---------------------------------------------------------------- farm plans
@@ -485,9 +584,11 @@ function stepString(s: FarmStepDetail): string {
 }
 
 /**
- * A protocol's farm plan: 9 steps, each with a $ cost (gas and fees only — the capital
+ * A protocol's farm plan: 10 steps, each with a $ cost (gas and fees only — the capital
  * is refundable and is shown separately), time and transaction count. Derived from the
  * protocol's own record (category, chains, TVL, age), never from a list of names.
+ * The 10th step is a monthly review: re-check the log and the points page, and unwind
+ * if the TVL has halved or the program has ended.
  */
 export function farmPlan(p: SnapshotProtocol, age: number | null, impliedValue: number): FarmPlan {
   const chain = chainOf(p);
@@ -505,6 +606,7 @@ export function farmPlan(p: SnapshotProtocol, age: number | null, impliedValue: 
     { text: `Hold the position for at least ${hold} days so the activity is counted in more than one snapshot`, cost_usd: 0, hours: 0.2, tx: 0 },
     { text: `Open the protocol's own points or rewards page and claim only from the link it publishes`, cost_usd: 2, hours: 0.2, tx: 1 },
     { text: 'Write the wallet, the dates and every transaction in a farm log so you can repeat the position or unwind it', cost_usd: 0, hours: 0.2, tx: 0 },
+    { text: "Once a month, re-check the farm log and the protocol's points page, and unwind the position if its TVL has fallen by half or the program has ended", cost_usd: 1, hours: 0.3, tx: 0 },
   ];
   const totalCost = steps.reduce((s, x) => s + x.cost_usd, 0);
   const totalHours = Math.round(steps.reduce((s, x) => s + x.hours, 0) * 10) / 10;
