@@ -1,4 +1,4 @@
-// Token radar entry "radar-2" (Node 22, standard library only).
+// Token radar entry "radar-3" (Node 22, standard library only).
 //
 // Reads the sealed snapshot from /input/snapshot.json (or --input <file|dir>), scores every
 // rankable pre-token protocol with the fitted model in lib/model.ts, writes the ranked board
@@ -66,8 +66,8 @@ function copyFiles(from: string, to: string): string[] {
 
 copyFiles(join(here, 'dashboard'), join(out, 'dashboard'));
 const shots = copyFiles(join(here, 'screenshots'), join(out, 'screenshots'));
-if (shots.length < 3) {
-  process.stderr.write(`token radar: screenshots/ holds ${shots.length} image${shots.length === 1 ? '' : 's'}: hand in 3, the board, a detail view and a filtered view\n`);
+if (shots.length < 3 || shots.length > 4) {
+  process.stderr.write(`token radar: screenshots/ holds ${shots.length} image${shots.length === 1 ? '' : 's'}: hand in 3 or 4, the board, a detail view and a filtered view\n`);
   process.exit(1);
 }
 for (const name of shots) {
@@ -84,5 +84,6 @@ const v = radar.validation;
 process.stdout.write(
   `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.counts.early} early, ${radar.counts.live} live, ${radar.counts.set_aside} set aside)\n` +
     `token radar: held-out median factor miss — blind ${v.blind.fitted}x vs starter ${v.blind.starter}x, walk-forward ${v.walk_forward.fitted}x vs starter ${v.walk_forward.starter}x (growth ${v.growth_kept ? 'kept' : 'dropped'}, maturity ${v.maturity_kept ? 'kept' : 'dropped'})\n` +
+    `token radar: held-out odds — Brier ${v.odds.brier} vs baseline ${v.odds.baseline_brier}, log-loss ${v.odds.log_loss} vs baseline ${v.odds.baseline_log_loss} (n=${v.odds.n}, train=${v.odds.train}, seed ${v.odds.seed})\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')}, ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
 );
