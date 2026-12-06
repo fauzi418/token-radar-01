@@ -1,4 +1,4 @@
-// Token Radar dashboard (radar-2). Reads window.RADAR from data.js, renders the board, the
+// Token Radar dashboard (radar-3). Reads window.RADAR from data.js, renders the board, the
 // live-token and set-aside lanes, filters, sorting and a per-protocol detail view. No network:
 // every byte shown is in data.js. The page recomputes nothing from names; all values come
 // from the fitted model main.ts wrote.
@@ -97,7 +97,7 @@
 
   function header() {
     return el('header', { class: 'top' },
-      el('div', { class: 'brand' }, el('span', { class: 'mark' }), el('span', null, el('b', { text: 'TOKEN RADAR' }), ' · radar-2')),
+      el('div', { class: 'brand' }, el('span', { class: 'mark' }), el('span', null, el('b', { text: 'TOKEN RADAR' }), ' · radar-3')),
       el('div', { class: 'top-meta' },
         el('span', { text: 'snapshot ' + DATA.as_of }),
         el('span', { text: 'DefiLlama protocol index' }),
@@ -114,7 +114,9 @@
       el('b', { text: 'x' + v.blind.fitted }),
       el('span', { text: ' vs starter x' + v.blind.starter + ' · walk-forward ' }),
       el('b', { text: 'x' + v.walk_forward.fitted }),
-      el('span', { text: ' vs starter x' + v.walk_forward.starter + ' · growth ' + (v.growth_kept ? 'kept' : 'dropped') + ' · maturity ' + (v.maturity_kept ? 'kept' : 'dropped') + ' · ' + v.peers + ' priced peers · snapshot ' + DATA.as_of })
+      el('span', { text: ' vs starter x' + v.walk_forward.starter + ' · odds Brier ' }),
+      el('b', { text: v.odds.brier.toFixed(2) + ' vs base ' + v.odds.baseline_brier.toFixed(2) + ' (held-out)' }),
+      el('span', { text: ' · growth ' + (v.growth_kept ? 'kept' : 'dropped') + ' · maturity ' + (v.maturity_kept ? 'kept' : 'dropped') + ' · ' + v.peers + ' priced peers · snapshot ' + DATA.as_of })
     );
   }
   function lede() {
@@ -255,6 +257,7 @@
       el('p', { text: 'One function scores every row, fitted on the snapshot\u2019s ' + v.peers + ' priced peers (positive market cap, not an exchange). No protocol name is special-cased.' }),
       el('div', { class: 'formula' }, 'log10(mcap) = ' + f.a + ' + ' + f.b + ' · log10(TVL)' + (v.growth_kept ? ' + ' + f.g + ' · growth' : '') + (v.maturity_kept ? ' + ' + f.m + ' · maturity' : '') + '   ·   implied = fitted FDV × P(token)'),
       el('p', { text: 'Category multipliers (≥10 peers, shrunk to the global curve): ' + cats + '. Growth is clamp(change_7d, −60, 120)/100; maturity is min(age, 1095)/1095. ' + (v.growth_kept || v.maturity_kept ? 'The kept terms cut the held-out median factor miss on both tests' : 'Both terms were tested as extra regressors and dropped: neither cut the held-out median factor miss on both tests, so the fitted curve uses TVL and category only') + ' — blind ' + v.blind.fitted + 'x vs starter ' + v.blind.starter + 'x, walk-forward ' + v.walk_forward.fitted + 'x vs starter ' + v.walk_forward.starter + 'x. P(token) is the smoothed token rate of the protocol\u2019s TVL band × age band, shifted by its category\u2019s rate.' }),
+      el('p', { text: 'Odds, tested blind. The token-odds model is validated on its own held-out test, not just the FDV curve: a random 80/20 split of all ' + DATA.counts.total + ' protocols (seed ' + v.odds.seed + '), the TVL-band × age-band and category rate table built from the ' + v.odds.train + ' train protocols only, odds predicted for the ' + v.odds.n + ' held-out protocols. Brier score ' + v.odds.brier + ' vs the train-rate baseline ' + v.odds.baseline_brier + '; log-loss ' + v.odds.log_loss + ' vs baseline ' + v.odds.baseline_log_loss + '. Lower is better on both, and the odds model beats the baseline on both.' }),
       el('p', { text: 'A protocol \u201crecords no token\u201d when DefiLlama carries no market cap, CoinGecko id or symbol for it; that record is not proof it has none. Live-token protocols are priced by the market and never mixed into the ranking.' })
     );
   }
@@ -319,10 +322,13 @@
       el('div', { class: 'table-wrap' }, el('table', { class: 'peers' },
         el('thead', null, el('tr', null, el('th', { scope: 'col', text: 'Peer' }), el('th', { scope: 'col', text: 'TVL' }), el('th', { scope: 'col', text: 'Market cap' }), el('th', { scope: 'col', text: 'Mcap / TVL' }))),
         peerBody))));
-    dialog.appendChild(el('section', { class: 'detail-sec' }, el('h3', { text: 'Farm plan — 9 steps, costed' }), stepList, verdict,
+    dialog.appendChild(el('section', { class: 'detail-sec' }, el('h3', { text: 'Farm plan — 10 steps, costed' }), stepList, verdict,
       el('p', { class: 'note', text: 'The 0.001% share is an explicit assumption: one active wallet capturing one thousandth of one percent of the implied value. Change the share and the verdict scales with it; the plan totals do not.' })));
     if (typeof dialog.showModal === 'function') { if (!dialog.open) dialog.showModal(); }
     else dialog.setAttribute('open', '');
+    // The detail view always opens at the top, on the value waterfall: a modal that
+    // restores a stale scroll position hides the waterfall behind the farm plan.
+    dialog.scrollTop = 0;
   }
   function render() {
     app.textContent = '';
